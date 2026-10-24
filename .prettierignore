@@ -11,5 +11,11 @@ pnpm-lock.yaml
 dist/
 build/
 
+# Local-only (git-excluded)
+workspace/
+.shots/
+.claude/
+opencode.json
+
 # Logs
 *.log
