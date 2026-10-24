@@ -953,7 +953,12 @@ export const toolInputSchemas = {
     format: createExportFormatSchema()
       .optional()
       .describe("Export format: PNG (default) or SVG or JPG or PDF"),
-    scale: z.number().optional().describe("Export scale for raster formats (default 2)"),
+    scale: z
+      .number()
+      .optional()
+      .describe(
+        "Export scale for raster formats (default 1). Base64 is returned inline, so keep full frames small (e.g. 0.5 for 1920x1080)."
+      ),
     clip: z
       .boolean()
       .optional()
@@ -1096,8 +1101,33 @@ export const toolInputSchemas = {
     code: z
       .string()
       .min(1)
+      .optional()
       .describe(
-        "Body of an async function run in the plugin sandbox with `figma` in scope. Use `return` to send a JSON-serializable result back."
+        "Body of an async function run in the plugin sandbox with `figma` and `args` in scope. Use `return` to send a JSON-serializable result back. Give exactly one of code or codePath."
+      ),
+    codePath: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Path to a .js file holding the script body, absolute or relative to the MCP server working directory (must be inside it). Preferred over pasting long scripts."
+      ),
+    args: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("JSON object passed to the script as `args` (e.g. { frames: [...] })"),
+    page: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Page ID or exact page name to make current before running, so created nodes land there"
+      ),
+    transaction: z
+      .boolean()
+      .optional()
+      .describe(
+        "On a throw, remove the nodes the script created, then report the error with rolledBack: n. Property edits on existing nodes are not undone."
       ),
     allowRemove: z
       .boolean()

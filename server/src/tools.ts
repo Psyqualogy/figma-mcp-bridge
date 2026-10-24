@@ -247,7 +247,8 @@ export function registerTools(server: McpServer, node: Node, port: number): void
     async ({ nodeIds, format, scale, clip, fileKey }): Promise<ToolResult> => {
       const params: Record<string, unknown> = {};
       if (format) params.format = format;
-      if (scale !== undefined && scale > 0) params.scale = scale;
+      // Inline base64 at the plugin's default scale 2 overflows on full frames.
+      params.scale = scale !== undefined && scale > 0 ? scale : 1;
       if (clip !== undefined) params.clip = clip;
       return renderResponse(() => node.sendWithParams("get_screenshot", nodeIds, params, fileKey));
     }
@@ -699,12 +700,30 @@ export function registerTools(server: McpServer, node: Node, port: number): void
   if (isRunScriptEnabled()) {
     server.tool(
       "run_script",
-      "Run Plugin API JavaScript in the Figma plugin sandbox. The code is the body of an async function with `figma` in scope; `return` a JSON-serializable value. Calls to .remove() are rejected unless allowRemove is true. Prefer batching related edits into one script. When multiple files are connected, specify fileKey.",
+      "Run Plugin API JavaScript in the Figma plugin sandbox. The code (inline `code`, or a file via `codePath`) is the body of an async function with `figma` and `args` in scope; `return` a JSON-serializable value. Calls to .remove() are rejected unless allowRemove is true. `page` sets the current page first; `transaction: true` removes created nodes on a throw. Errors include the script line. Requests time out after 3 minutes, so split big batches (~16 frames). Plugin API pitfalls: use getNodeByIdAsync (sync getNodeById throws under dynamic-page); load other pages before reading them; findAll can throw on stale instance sublayers; INSTANCE_SWAP renames the swapped node; a SLOT inside an instance ignores resize/minWidth (HUG/FILL only); addMode throws past the plan's mode limit (Starter: 1). When multiple files are connected, specify fileKey.",
       toolInputSchemas.run_script.shape,
-      async ({ code, allowRemove, fileKey }): Promise<ToolResult> => {
-        return renderResponse(() =>
-          node.sendWithParams("run_script", undefined, { code, allowRemove }, fileKey)
-        );
+      async ({
+        code,
+        codePath,
+        args,
+        page,
+        transaction,
+        allowRemove,
+        fileKey,
+      }): Promise<ToolResult> => {
+        return renderResponse(async () => {
+          if ((code === undefined) === (codePath === undefined)) {
+            throw new Error("run_script: give exactly one of code or codePath");
+          }
+          const body =
+            codePath === undefined ? code : await loadScriptSource(codePath, process.cwd());
+          return node.sendWithParams(
+            "run_script",
+            undefined,
+            { code: body, args, page, transaction, allowRemove },
+            fileKey
+          );
+        });
       }
     );
   }
@@ -1080,6 +1099,26 @@ async function loadSvgSource(source: string, workspaceRoot: string): Promise<str
  * @returns Base64-encoded image bytes.
  */
 const MAX_LAYERS_JSON_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Reads a run_script body from a file inside the workspace root.
+ * @param source - Script path (absolute or relative to the workspace root).
+ * @param workspaceRoot - The MCP server working directory.
+ * @returns The script text.
+ */
+async function loadScriptSource(source: string, workspaceRoot: string): Promise<string> {
+  const resolvedRoot = await realpath(path.resolve(workspaceRoot));
+  let resolvedPath: string;
+  try {
+    resolvedPath = await realpath(path.resolve(resolvedRoot, source));
+  } catch {
+    throw new Error(`codePath not found: ${source}`);
+  }
+  if (!isPathInside(resolvedPath, resolvedRoot)) {
+    throw new Error(`codePath must be inside the MCP server working directory: ${resolvedRoot}`);
+  }
+  return readFile(resolvedPath, "utf8");
+}
 
 /**
  * Reads and parses an html-figma layer-tree JSON file from inside the
