@@ -85,6 +85,12 @@ type SerializedBounds = {
   height: number;
 };
 
+// A variable, style, or component referenced by a node. `name` is filled in by
+// resolveRefs; serializeNode only knows the id.
+type SerializedRef = { id: string; name?: string };
+
+type SerializedComponentRef = SerializedRef & { key?: string; componentSet?: string };
+
 type SerializedNode = {
   id: string;
   name: string;
@@ -92,6 +98,16 @@ type SerializedNode = {
   bounds?: SerializedBounds;
   characters?: string;
   styles?: SerializedStyles;
+  // Field -> bound variable(s), e.g. { fills: [...], topLeftRadius: {...} }
+  boundVariables?: Record<string, SerializedRef | SerializedRef[]>;
+  // Applied local or library styles: fill, stroke, text, effect, grid
+  styleRefs?: Record<string, SerializedRef | "mixed">;
+  mainComponent?: SerializedComponentRef;
+  componentProperties?: Record<string, { type: string; value: string | boolean }>;
+  componentPropertyDefinitions?: Record<
+    string,
+    { type: string; defaultValue: string | boolean; variantOptions?: string[] }
+  >;
   children?: SerializedNode[];
   childCount?: number;
 };
@@ -346,6 +362,77 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
   return styles;
 };
 
+const isAlias = (value: unknown): value is VariableAlias =>
+  typeof value === "object" && value !== null && (value as VariableAlias).type === "VARIABLE_ALIAS";
+
+// node.boundVariables maps a field to one alias, a list (fills, strokes,
+// effects, text ranges), or a nested map (componentProperties).
+const serializeBoundVariables = (
+  node: SerializableNode
+): SerializedNode["boundVariables"] | undefined => {
+  if (!("boundVariables" in node) || !node.boundVariables) return undefined;
+  const result: NonNullable<SerializedNode["boundVariables"]> = {};
+  for (const [field, value] of Object.entries(node.boundVariables)) {
+    if (isAlias(value)) {
+      result[field] = { id: value.id };
+    } else if (Array.isArray(value)) {
+      const ids = value.filter(isAlias).map((alias) => ({ id: alias.id }));
+      if (ids.length > 0) result[field] = ids;
+    } else if (value && typeof value === "object") {
+      for (const [prop, alias] of Object.entries(value)) {
+        if (isAlias(alias)) result[`${field}.${prop}`] = { id: alias.id };
+      }
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+};
+
+const STYLE_ID_FIELDS = [
+  ["fill", "fillStyleId"],
+  ["stroke", "strokeStyleId"],
+  ["text", "textStyleId"],
+  ["effect", "effectStyleId"],
+  ["grid", "gridStyleId"],
+] as const;
+
+const serializeStyleRefs = (node: SerializableNode): SerializedNode["styleRefs"] | undefined => {
+  const result: NonNullable<SerializedNode["styleRefs"]> = {};
+  for (const [label, field] of STYLE_ID_FIELDS) {
+    if (!(field in node)) continue;
+    const value = (node as unknown as Record<string, unknown>)[field];
+    if (isMixed(value)) {
+      result[label] = "mixed";
+    } else if (typeof value === "string" && value !== "") {
+      result[label] = { id: value };
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+};
+
+const serializeComponentInfo = (node: SerializableNode): Partial<SerializedNode> => {
+  if (node.type === "INSTANCE") {
+    const properties: NonNullable<SerializedNode["componentProperties"]> = {};
+    for (const [name, prop] of Object.entries(node.componentProperties)) {
+      properties[name] = { type: prop.type, value: prop.value };
+    }
+    return Object.keys(properties).length > 0 ? { componentProperties: properties } : {};
+  }
+  // Variants inside a set throw on componentPropertyDefinitions; the set owns them.
+  const ownsDefinitions =
+    node.type === "COMPONENT_SET" ||
+    (node.type === "COMPONENT" && node.parent?.type !== "COMPONENT_SET");
+  if (!ownsDefinitions) return {};
+  const definitions: NonNullable<SerializedNode["componentPropertyDefinitions"]> = {};
+  for (const [name, def] of Object.entries(node.componentPropertyDefinitions)) {
+    definitions[name] = {
+      type: def.type,
+      defaultValue: def.defaultValue,
+      ...(def.variantOptions ? { variantOptions: [...def.variantOptions] } : {}),
+    };
+  }
+  return Object.keys(definitions).length > 0 ? { componentPropertyDefinitions: definitions } : {};
+};
+
 /**
  * `serializeNode` is also called with the current page (get_document,
  * get_design_context), which shares the id/name/type/children surface it reads.
@@ -360,6 +447,9 @@ export const serializeNode = (node: SerializableNode): SerializedNode => {
     type: node.type,
     bounds: getBounds(node),
     styles: serializeStyles(node),
+    boundVariables: serializeBoundVariables(node),
+    styleRefs: serializeStyleRefs(node),
+    ...serializeComponentInfo(node),
   };
 
   // Handle Figma TEXT nodes and FigJam STICKY / SHAPE_WITH_TEXT nodes (which
@@ -389,4 +479,76 @@ export const serializeNode = (node: SerializableNode): SerializedNode => {
   }
 
   return base;
+};
+
+const walk = (node: SerializedNode, visit: (node: SerializedNode) => void): void => {
+  visit(node);
+  node.children?.forEach((child) => walk(child, visit));
+};
+
+const settle = async <T>(promise: Promise<T>): Promise<T | null> => {
+  try {
+    return await promise;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Fill in names for the variable, style, and main-component refs found by
+ * serializeNode. The lookups are async under dynamic-page document access, so
+ * they run here in one batch rather than inside the synchronous serializer.
+ * Mutates and returns the given trees.
+ */
+export const resolveRefs = async <T extends SerializedNode | SerializedNode[]>(
+  roots: T
+): Promise<T> => {
+  const variableRefs: SerializedRef[] = [];
+  const styleRefs: SerializedRef[] = [];
+  const instances: SerializedNode[] = [];
+
+  for (const root of Array.isArray(roots) ? roots : [roots]) {
+    walk(root, (node) => {
+      for (const value of Object.values(node.boundVariables ?? {})) {
+        variableRefs.push(...(Array.isArray(value) ? value : [value]));
+      }
+      for (const value of Object.values(node.styleRefs ?? {})) {
+        if (value !== "mixed") styleRefs.push(value);
+      }
+      if (node.type === "INSTANCE") instances.push(node);
+    });
+  }
+
+  const unique = (refs: SerializedRef[]) => [...new Set(refs.map((ref) => ref.id))];
+  const variableIds = unique(variableRefs);
+  const styleIds = unique(styleRefs);
+
+  const [variables, styles, mains] = await Promise.all([
+    Promise.all(variableIds.map((id) => settle(figma.variables.getVariableByIdAsync(id)))),
+    Promise.all(styleIds.map((id) => settle(figma.getStyleByIdAsync(id)))),
+    Promise.all(
+      instances.map(async (instance) => {
+        const node = await settle(figma.getNodeByIdAsync(instance.id));
+        return node?.type === "INSTANCE" ? settle(node.getMainComponentAsync()) : null;
+      })
+    ),
+  ]);
+
+  const variableNames = new Map(variableIds.map((id, i) => [id, variables[i]?.name]));
+  const styleNames = new Map(styleIds.map((id, i) => [id, styles[i]?.name]));
+
+  for (const ref of variableRefs) ref.name = variableNames.get(ref.id);
+  for (const ref of styleRefs) ref.name = styleNames.get(ref.id);
+  instances.forEach((instance, i) => {
+    const main = mains[i];
+    if (!main) return;
+    instance.mainComponent = {
+      id: main.id,
+      name: main.name,
+      key: main.key,
+      ...(main.parent?.type === "COMPONENT_SET" ? { componentSet: main.parent.name } : {}),
+    };
+  });
+
+  return roots;
 };

@@ -1,4 +1,4 @@
-import { serializeNode } from "./serializer";
+import { resolveRefs, serializeNode } from "./serializer";
 import type { SerializableNode } from "./serializer";
 import { addLayersToFrame } from "../html-figma/figma";
 import { getPrototypeConnections, scanPrototype, tracePrototypeFlow } from "./prototype";
@@ -265,6 +265,21 @@ const setSolidFill = (
   (node as GeometryMixin & { fills: ReadonlyArray<Paint> }).fills = [paint];
 };
 
+// Replacing a paint list drops any color variables bound to it and any paint
+// style applied to it. Report what is about to go so the caller can rebind.
+const describeDroppedPaintRefs = (node: SceneNode, target: "fill" | "stroke") => {
+  const field = target === "stroke" ? "strokes" : "fills";
+  const aliases = ("boundVariables" in node && node.boundVariables?.[field]) || [];
+  const styleId = (node as unknown as Record<string, unknown>)[
+    target === "stroke" ? "strokeStyleId" : "fillStyleId"
+  ];
+  const dropped = {
+    ...(aliases.length > 0 ? { variableIds: aliases.map((alias) => alias.id) } : {}),
+    ...(typeof styleId === "string" && styleId !== "" ? { styleId } : {}),
+  };
+  return Object.keys(dropped).length > 0 ? dropped : undefined;
+};
+
 type GradientStopInput = { position: number; hex: string; opacity?: number };
 type GradientPaintType =
   "GRADIENT_LINEAR" | "GRADIENT_RADIAL" | "GRADIENT_ANGULAR" | "GRADIENT_DIAMOND";
@@ -510,13 +525,13 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
         return {
           type: request.type,
           requestId: request.requestId,
-          data: serializeNode(figma.currentPage),
+          data: await resolveRefs(serializeNode(figma.currentPage)),
         };
       case "get_selection":
         return {
           type: request.type,
           requestId: request.requestId,
-          data: figma.currentPage.selection.map((node) => serializeNode(node)),
+          data: await resolveRefs(figma.currentPage.selection.map((node) => serializeNode(node))),
         };
       case "get_layout_tree": {
         const rootId = request.nodeIds?.[0];
@@ -536,7 +551,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
         if (!node || node.type === "DOCUMENT") {
           throw new Error(`Node not found: ${nodeId}`);
         }
-        const data = serializeNode(node as SceneNode);
+        const data = await resolveRefs(serializeNode(node as SceneNode));
         if (!request.params?.includePrototype) {
           return { type: request.type, requestId: request.requestId, data };
         }
@@ -718,6 +733,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
           selection.length > 0
             ? await Promise.all(selection.map((node) => serializeWithDepth(node, 0)))
             : [await serializeWithDepth(figma.currentPage, 0)];
+        await resolveRefs(contextNodes);
 
         return {
           type: request.type,
@@ -1188,6 +1204,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
         const target = params.target === "stroke" ? "stroke" : "fill";
         const opacity = typeof params.opacity === "number" ? params.opacity : undefined;
 
+        const droppedBindings = describeDroppedPaintRefs(node, target);
         setSolidFill(node, params.hex, opacity, target);
 
         return {
@@ -1201,6 +1218,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
               hex: params.hex,
               opacity: opacity ?? 1,
             },
+            ...(droppedBindings ? { droppedBindings } : {}),
           },
         };
       }
@@ -1246,6 +1264,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
         const opacity = typeof params.opacity === "number" ? params.opacity : undefined;
 
         const paint = buildGradientPaint(paintType, stops, transform, opacity);
+        const droppedBindings = describeDroppedPaintRefs(node, target);
 
         if (target === "fill") {
           (node as GeometryMixin & { fills: ReadonlyArray<Paint> }).fills = [paint];
@@ -1264,6 +1283,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
               gradientType: paintType,
               stops: paint.gradientStops.length,
             },
+            ...(droppedBindings ? { droppedBindings } : {}),
           },
         };
       }

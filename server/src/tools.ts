@@ -147,7 +147,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_selection",
-    "Get the currently selected nodes in Figma/FigJam. When multiple files are connected, specify fileKey.",
+    "Get the currently selected nodes in Figma/FigJam. Each node includes resolved styles plus, where present, boundVariables (field -> variable id/name), styleRefs (applied fill/stroke/text/effect styles), mainComponent and componentProperties for instances, and componentPropertyDefinitions for components. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_selection.shape,
     async ({ fileKey }): Promise<ToolResult> => {
       return renderResponse(() => node.send("get_selection", undefined, fileKey));
@@ -164,7 +164,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_node",
-    "Get a specific Figma/FigJam node by ID. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'. Never use hyphens. Pass includePrototype: true to also get the prototype interactions on the node and its descendants. When multiple files are connected, specify fileKey.",
+    "Get a specific Figma/FigJam node by ID. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'. Never use hyphens. Nodes carry the same boundVariables, styleRefs, and component fields as get_selection. Pass includePrototype: true to also get the prototype interactions on the node and its descendants. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_node.shape,
     async ({ nodeId, fileKey, ...params }): Promise<ToolResult> => {
       return renderResponse(() => node.sendWithParams("get_node", [nodeId], params, fileKey));
@@ -309,7 +309,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "set_solid_fill",
-    "Replace a node's fill (or stroke) with a single solid paint. Provide a hex color and optional paint opacity — fillHex/fillOpacity are accepted as aliases. Use set_gradient_fill for gradient paints.",
+    "Replace a node's fill (or stroke) with a single solid paint. Provide a hex color and optional paint opacity — fillHex/fillOpacity are accepted as aliases. Use set_gradient_fill for gradient paints. This replaces the whole paint list with a raw color, so any color variable bound to it or paint style applied to it is removed; the result lists them under droppedBindings.",
     setSolidFillShape.shape,
     async (args): Promise<ToolResult> => {
       const parsed = parseToolInput(setSolidFillInput, args);
@@ -321,7 +321,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "set_gradient_fill",
-    "Replace a node's fill (or stroke) with a gradient paint. Provide ordered stops (position 0..1, hex color, optional alpha) and an optional 2x3 gradientTransform matching Figma's gradientTransform format. Useful for setting linear/radial/angular/diamond gradients programmatically.",
+    "Replace a node's fill (or stroke) with a gradient paint. Provide ordered stops (position 0..1, hex color, optional alpha) and an optional 2x3 gradientTransform matching Figma's gradientTransform format. Useful for setting linear/radial/angular/diamond gradients programmatically. Any color variable bound to the replaced paints or paint style applied to them is removed; the result lists them under droppedBindings.",
     setGradientFillInput.shape,
     async ({ nodeId, fileKey, ...params }): Promise<ToolResult> => {
       return renderResponse(() =>
