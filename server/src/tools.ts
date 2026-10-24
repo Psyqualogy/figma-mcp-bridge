@@ -1117,6 +1117,9 @@ async function loadScriptSource(source: string, workspaceRoot: string): Promise<
   if (!isPathInside(resolvedPath, resolvedRoot)) {
     throw new Error(`codePath must be inside the MCP server working directory: ${resolvedRoot}`);
   }
+  if (!(await stat(resolvedPath)).isFile()) {
+    throw new Error(`codePath is not a regular file: ${source}`);
+  }
   return readFile(resolvedPath, "utf8");
 }
 

@@ -536,6 +536,59 @@ const formatScriptError = (error: unknown): string => {
   return [`${error.name}: ${error.message}`, ...frames].join("\n");
 };
 
+/**
+ * run_script transaction mode: records the nodes created from now on so a failed
+ * script can be rolled back. Call stop() once the script settles.
+ */
+const trackCreatedNodes = async () => {
+  // documentchange requires all pages loaded under dynamic-page access.
+  await figma.loadAllPagesAsync();
+  const topLevelBefore = new Set<string>();
+  for (const p of figma.root.children) for (const c of p.children) topLevelBefore.add(c.id);
+  const created: string[] = [];
+  let lastEventAt = 0;
+  const onChange = (event: DocumentChangeEvent) => {
+    lastEventAt = Date.now();
+    for (const change of event.documentChanges) {
+      if (change.type === "CREATE") created.push(change.id);
+    }
+  };
+  figma.on("documentchange", onChange);
+
+  /** Removes the created nodes; returns how many were removed. */
+  const rollback = async (): Promise<number> => {
+    // New top-level nodes are found by diff (create* lands there first). Nodes created
+    // deeper (clones, appends into existing frames) only show up via documentchange,
+    // which arrives up to seconds late: wait for 1s of quiet, at most 5s.
+    const start = Date.now();
+    lastEventAt = start;
+    while (Date.now() - lastEventAt < 1000 && Date.now() - start < 5000) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const targets: BaseNode[] = [];
+    for (const p of figma.root.children) {
+      for (const c of p.children) if (!topLevelBefore.has(c.id)) targets.push(c);
+    }
+    for (const id of [...created].reverse()) {
+      const node = await figma.getNodeByIdAsync(id);
+      if (node) targets.push(node);
+    }
+    let removed = 0;
+    for (const node of targets) {
+      if (node.removed || node.type === "PAGE" || node.type === "DOCUMENT") continue;
+      try {
+        node.remove();
+        removed++;
+      } catch {
+        // Instance sublayers can't be removed on their own; their instance is.
+      }
+    }
+    return removed;
+  };
+
+  return { rollback, stop: () => figma.off("documentchange", onChange) };
+};
+
 const handleRequest = async (request: ServerRequest): Promise<PluginResponse> => {
   try {
     if (EDIT_REQUEST_TYPES.has(request.type)) {
@@ -2607,22 +2660,7 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
           }
           await figma.setCurrentPageAsync(page);
         }
-        const transaction = request.params?.transaction === true;
-        const created: string[] = [];
-        let lastEventAt = 0;
-        const onChange = (event: DocumentChangeEvent) => {
-          lastEventAt = Date.now();
-          for (const change of event.documentChanges) {
-            if (change.type === "CREATE") created.push(change.id);
-          }
-        };
-        const topLevelBefore = new Set<string>();
-        if (transaction) {
-          // documentchange requires all pages loaded under dynamic-page access.
-          await figma.loadAllPagesAsync();
-          for (const p of figma.root.children) for (const c of p.children) topLevelBefore.add(c.id);
-          figma.on("documentchange", onChange);
-        }
+        const tracker = request.params?.transaction === true ? await trackCreatedNodes() : null;
         const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
         let result: unknown;
         try {
@@ -2631,39 +2669,13 @@ const handleRequest = async (request: ServerRequest): Promise<PluginResponse> =>
             request.params?.args ?? {}
           );
         } catch (error) {
-          let suffix = "";
-          if (transaction) {
-            // New top-level nodes are found by diff (create* lands there first). Nodes created
-            // deeper (clones, appends into existing frames) only show up via documentchange,
-            // which arrives up to seconds late: wait for 1s of quiet, at most 5s.
-            const start = Date.now();
-            lastEventAt = Math.max(lastEventAt, start);
-            while (Date.now() - lastEventAt < 1000 && Date.now() - start < 5000) {
-              await new Promise((resolve) => setTimeout(resolve, 100));
-            }
-            const targets: BaseNode[] = [];
-            for (const p of figma.root.children) {
-              for (const c of p.children) if (!topLevelBefore.has(c.id)) targets.push(c);
-            }
-            for (const id of created.reverse()) {
-              const node = await figma.getNodeByIdAsync(id);
-              if (node) targets.push(node);
-            }
-            let rolledBack = 0;
-            for (const node of targets) {
-              if (node.removed || node.type === "PAGE" || node.type === "DOCUMENT") continue;
-              try {
-                node.remove();
-                rolledBack++;
-              } catch {
-                // Instance sublayers can't be removed on their own; their instance is.
-              }
-            }
-            suffix = `\nrolledBack: ${rolledBack} created node(s); property edits on existing nodes were not undone`;
-          }
+          const suffix = tracker
+            ? `
+rolledBack: ${await tracker.rollback()} created node(s); property edits on existing nodes were not undone`
+            : "";
           throw new Error(formatScriptError(error) + suffix);
         } finally {
-          if (transaction) figma.off("documentchange", onChange);
+          tracker?.stop();
         }
         let serialized: string | undefined;
         try {
