@@ -181,3 +181,6 @@ server/dist/
 .vscode/
 
 .claude/
+
+# Fork (maoyeedy): local screenshot output
+.shots/

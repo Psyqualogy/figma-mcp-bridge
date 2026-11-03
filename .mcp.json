@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "figma-bridge": {
+      "command": "node",
+      "args": ["C:/Users/jerkl/.claude/repos/figma-mcp-bridge/server/dist/index.js"],
+      "env": {
+        "FIGMA_BRIDGE_ENABLE_RUN_SCRIPT": "1"
+      }
+    }
+  }
+}

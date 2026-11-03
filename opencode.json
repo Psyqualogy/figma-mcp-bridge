@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "figma-bridge": {
+        "type": "local",
+        "command": [
+          "node",
+          "C:/Users/jerkl/.claude/repos/figma-mcp-bridge/server/dist/index.js"
+        ],
+        "environment": {
+          "FIGMA_BRIDGE_ENABLE_RUN_SCRIPT": "1"
+        }
+      }
+    }
+  }
+}
