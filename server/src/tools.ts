@@ -242,7 +242,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_screenshot",
-    "Export a screenshot of the selected nodes or specific nodes by ID. Returns base64-encoded image data. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Export a screenshot of the selected nodes or specific nodes by ID. Returns base64-encoded image data; if the total exceeds the inline budget (40k chars, env FIGMA_BRIDGE_INLINE_SCREENSHOT_MAX) the images are saved under .shots/ and savedPath is returned instead. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_screenshot.shape,
     async ({ nodeIds, format, scale, clip, fileKey }): Promise<ToolResult> => {
       const params: Record<string, unknown> = {};
@@ -250,7 +250,11 @@ export function registerTools(server: McpServer, node: Node, port: number): void
       // Inline base64 at the plugin's default scale 2 overflows on full frames.
       params.scale = scale !== undefined && scale > 0 ? scale : 1;
       if (clip !== undefined) params.clip = clip;
-      return renderResponse(() => node.sendWithParams("get_screenshot", nodeIds, params, fileKey));
+      return renderResponse(async () => {
+        const resp = await node.sendWithParams("get_screenshot", nodeIds, params, fileKey);
+        if (resp.error) return resp;
+        return { ...resp, data: await spillLargeScreenshots(resp.data, format) };
+      });
     }
   );
 
@@ -900,6 +904,43 @@ export async function executeSaveScreenshots(
  * @param fn - Bridge call to execute.
  * @returns Tool result with the bridge response or an error message.
  */
+/** Inline base64 budget for get_screenshot; larger results go to files so the tool output never overflows. */
+const INLINE_SCREENSHOT_MAX = Number(process.env.FIGMA_BRIDGE_INLINE_SCREENSHOT_MAX) || 40_000;
+
+/**
+ * When the total base64 of a get_screenshot result exceeds the inline budget, writes each export to
+ * `.shots/` under the server working directory and replaces its base64 with `savedPath`/`bytesWritten`.
+ * @param data - Plugin response data (`{ exports: [{ nodeId, base64, ... }] }`).
+ * @param format - Requested export format, for the file extension.
+ */
+async function spillLargeScreenshots(data: unknown, format?: string): Promise<unknown> {
+  const exports = (data as { exports?: Array<Record<string, unknown>> } | undefined)?.exports;
+  if (!Array.isArray(exports)) return data;
+  const total = exports.reduce(
+    (n, e) => n + (typeof e.base64 === "string" ? e.base64.length : 0),
+    0
+  );
+  if (total <= INLINE_SCREENSHOT_MAX) return data;
+  const ext = (format ?? "PNG").toLowerCase();
+  const spilled = [];
+  for (const e of exports) {
+    if (typeof e.base64 !== "string") {
+      spilled.push(e);
+      continue;
+    }
+    const name = `${String(e.nodeId ?? "node").replace(/[^0-9A-Za-z]+/g, "-")}.${ext}`;
+    const savedPath = path.resolve(process.cwd(), ".shots", name);
+    const bytesWritten = await writeBase64ToFile(e.base64, savedPath);
+    const { base64: _omit, ...rest } = e;
+    spilled.push({ ...rest, savedPath, bytesWritten });
+  }
+  return {
+    ...(data as object),
+    exports: spilled,
+    note: `Inline result (${total} base64 chars) exceeded ${INLINE_SCREENSHOT_MAX}; images were saved to files. Read savedPath, or pass a smaller scale.`,
+  };
+}
+
 async function renderResponse(fn: () => Promise<BridgeResponse>): Promise<ToolResult> {
   try {
     const resp = await fn();
