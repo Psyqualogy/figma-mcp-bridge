@@ -57,5 +57,5 @@ mcp-check:
 
 # UPSTREAM ONLY: check out the newest v* tag (detached), which drops this fork's commits; refuses if dirty
 sync:
-    git fetch --tags --force --prune origin
+    git fetch --tags --force --prune upstream
     $t = git tag -l 'v*' --sort=-v:refname | Select-Object -First 1; git -c advice.detachedHead=false checkout --quiet $t; if ($LASTEXITCODE) { exit $LASTEXITCODE }; "on $t ($(git rev-parse --short HEAD))"
