@@ -45,24 +45,29 @@ focused and keyboard focus sunk into `Chrome_RenderWidgetHostHWND` (tested
 accelerators ignore CDP-dispatched keys, so the script clicks DOM elements
 instead of sending `Ctrl+Alt+P`.
 
-## Prerequisites (per machine, not part of the repo)
+## Prerequisites (Windows)
+
+Run `node tools/relaunch-plugin/setup.mjs --check` first, then without
+`--check`. It is idempotent and re-run after every Figma update; `--port` and
+`--figma` override the port and the executable. It does both steps below and
+finds the scoop layout too (`figma-use patch` only knows
+`%LOCALAPPDATA%\Figma`).
 
 1. **Patched app.** Figma 126+ strips `--remote-debugging-port` from argv. The
    installed `app.asar` must have `removeSwitch("remote-debugging-port")`
-   replaced with `removeSwitch("remote-debugXing-port")` (keep a backup beside
-   it). `figma-use patch` does this for default macOS/Windows installs; for
-   others (e.g. scoop) apply the same swap by hand; macOS also needs
-   re-signing.
-2. **Launch flag.** Figma must start with `--remote-debugging-port=9222`.
-   Put it in the app shortcut's target/arguments; without the port the script
-   cannot attach and the fallback is asking the user for `Ctrl+Alt+P`
+   replaced with `removeSwitch("remote-debugXing-port")` (keep `app.asar.bak`
+   beside it). On macOS use `figma-use patch` and re-sign the bundle.
+2. **Launch flag.** Figma must start with `--remote-debugging-port=9222`; the
+   script adds it to the launch shortcut's arguments. Without the port the
+   script cannot attach and the fallback is asking the user for `Ctrl+Alt+P`
    (reconnects in about 10-15 s).
 
-This machine: patched asar at
+This machine: scoop install, patched asar at
 `C:/Users/jerkl/scoop/apps/figma/current/resources/app.asar` (backup
-`app.asar.bak`; Figma is `scoop hold`-ed so updates keep it). The shortcut
-`...\Scoop Apps\Figma.lnk` carries `--remote-debugging-port=9222`; verify or set
-it with WScript.Shell `CreateShortcut(...)`.
+`app.asar.bak`), shortcut `...\Scoop Apps\Figma.lnk` with
+`--remote-debugging-port=9222`, Figma `scoop hold`-ed. A scoop update replaces
+the version folder and regenerates the shortcut, so both steps are lost: unhold,
+update, re-run `setup.mjs`, re-hold.
 
 ## Caveats
 
