@@ -1,13 +1,15 @@
 // Prepares a Windows Figma install for the relaunch tooling: patches app.asar so
-// Figma stops stripping --remote-debugging-port, and puts that flag on the shortcut.
+// Figma stops stripping --remote-debugging-port, and keeps that flag on a separate
+// "Figma (bridge)" shortcut, never on the everyday one (the open port is
+// unauthenticated local control of the Figma session).
 // Safe to re-run; after a Figma update run it again (install dir changed, patch lost).
 // Usage: node setup.mjs [--check] [--port 9222] [--figma <Figma.exe>]
 // Requires Node 22+. Windows only (shortcut editing uses WScript.Shell).
 
-import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
 const arg = (flag, fallback) => {
@@ -94,56 +96,69 @@ if (already) {
   set(`patched ${asar} (backup ${backup})`);
 }
 
-// 4. Make sure the launch shortcut carries the flag. Scoop rewrites this file on
-// every update without arguments, so a fresh update needs this step again.
-const shortcuts = [
-  path.join(
-    process.env.APPDATA ?? "",
-    "Microsoft",
-    "Windows",
-    "Start Menu",
-    "Programs",
-    "Scoop Apps",
-    "Figma.lnk"
-  ),
-  path.join(
-    process.env.APPDATA ?? "",
-    "Microsoft",
-    "Windows",
-    "Start Menu",
-    "Programs",
-    "Figma.lnk"
-  ),
-].filter((p) => existsSync(p));
-if (shortcuts.length === 0) {
-  warn("no Figma.lnk found; launch with: Figma.exe --remote-debugging-port=" + PORT);
+// 4. Shortcuts. The debug flag lives on a second shortcut only; the everyday
+// one stays clean, so the port is only open when Figma is started through it.
+// Scoop rewrites the everyday shortcut on every update without arguments, so a
+// fresh update needs this step again.
+const programs = path.join(
+  process.env.APPDATA ?? "",
+  "Microsoft",
+  "Windows",
+  "Start Menu",
+  "Programs"
+);
+const normal =
+  [path.join(programs, "Scoop Apps", "Figma.lnk"), path.join(programs, "Figma.lnk")].find((p) =>
+    existsSync(p)
+  ) ?? path.join(programs, "Scoop Apps", "Figma.lnk");
+const debug = path.join(path.dirname(normal), "Figma (bridge).lnk");
+
+const script = [
+  "$ErrorActionPreference = 'Stop'",
+  "$s = New-Object -ComObject WScript.Shell",
+  "$flag = '--remote-debugging-port=' + $env:FIGMA_CDP_PORT",
+  "$normal = $env:FIGMA_NORMAL",
+  "$debug = $env:FIGMA_DEBUG",
+  "$target = $env:FIGMA_EXE",
+  "$cwd = Split-Path -Parent $target",
+  "$icon = $target + ',0'",
+  "$base = ''",
+  "if (Test-Path -LiteralPath $normal) { $n = $s.CreateShortcut($normal); $target = $n.TargetPath; if ($n.WorkingDirectory) { $cwd = $n.WorkingDirectory }; if ($n.IconLocation) { $icon = $n.IconLocation }; $base = $n.Arguments; if ($base -match '--remote-debugging-port') { $base = (($base -split '\\s+') | Where-Object { $_ -and $_ -notmatch '^--remote-debugging-port(=|$)' }) -join ' '; if ($env:FIGMA_CHECK -eq '1') { 'WOULD-CLEAN' } else { $n.Arguments = $base; $n.Save(); 'CLEANED' } } } else { 'NO-NORMAL' }",
+  "$debugArgs = ($base + ' ' + $flag).Trim()",
+  "$same = $false",
+  "if (Test-Path -LiteralPath $debug) { $d = $s.CreateShortcut($debug); $same = ($d.TargetPath -eq $target -and $d.Arguments -eq $debugArgs) }",
+  "if ($same) { 'OK' } elseif ($env:FIGMA_CHECK -eq '1') { 'WOULD-WRITE' } else { $d = $s.CreateShortcut($debug); $d.TargetPath = $target; $d.WorkingDirectory = $cwd; $d.IconLocation = $icon; $d.Description = 'Figma with the CDP port open for figma-bridge'; $d.Arguments = $debugArgs; $d.Save(); 'WROTE' }",
+  "'DEBUG=' + $debug",
+].join("; ");
+const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+  encoding: "utf8",
+  env: {
+    ...process.env,
+    FIGMA_NORMAL: normal,
+    FIGMA_DEBUG: debug,
+    FIGMA_EXE: path.join(installDir, "Figma.exe"),
+    FIGMA_CDP_PORT: String(PORT),
+    FIGMA_CHECK: CHECK ? "1" : "0",
+  },
+});
+const out = (r.stdout ?? "").trim();
+if (r.status !== 0 || !out.includes("DEBUG=")) {
+  fail(`shortcut edit failed: ${(r.stderr ?? "").trim().split("\n")[0] || "no output"}`);
 } else {
-  const lnk = shortcuts[0];
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "$s = New-Object -ComObject WScript.Shell",
-    "$l = $s.CreateShortcut($env:FIGMA_SHORTCUT)",
-    "$flag = '--remote-debugging-port=' + $env:FIGMA_CDP_PORT",
-    "if ($l.Arguments -split '\\s+' -contains $flag) { 'OK' } else { $l.Arguments = ($l.Arguments + ' ' + $flag).Trim(); $l.Save(); 'SET' }",
-  ].join("; ");
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    encoding: "utf8",
-    env: { ...process.env, FIGMA_SHORTCUT: lnk, FIGMA_CDP_PORT: String(PORT) },
-  });
-  const out = (r.stdout ?? "").trim();
-  if (r.status !== 0 || out === "") {
-    fail(`shortcut edit failed: ${(r.stderr ?? "").trim().split("\n")[0] || "no output"}`);
-  } else if (out === "OK") {
-    ok(`shortcut has --remote-debugging-port=${PORT}`);
-  } else if (CHECK) {
-    warn(`would add --remote-debugging-port=${PORT} to ${lnk}`);
-  } else {
-    set(`added --remote-debugging-port=${PORT} to ${lnk}`);
+  for (const line of out.split(/\r?\n/)) {
+    if (line === "CLEANED") set(`removed the debug flag from ${normal}`);
+    else if (line === "WOULD-CLEAN") warn(`would remove the debug flag from ${normal}`);
+    else if (line === "NO-NORMAL")
+      skip("no everyday shortcut; debug shortcut built from Figma.exe");
+    else if (line === "WROTE") set(`wrote ${debug}`);
+    else if (line === "WOULD-WRITE") warn(`would write ${debug}`);
+    else if (line === "OK") ok(`${debug} is up to date`);
+    else if (line.startsWith("DEBUG=")) ok(`debug launch: ${line.slice(6)}`);
   }
 }
 
-// 5. Probe the port. Reachable means Figma is already running with the flag;
-// unreachable is normal when it is closed (the shortcut adds the flag on launch).
+// 5. Probe the port. Reachable means Figma was started through the debug
+// shortcut; unreachable is normal when Figma is closed or launched normally.
 let reachable = false;
 try {
   const res = await fetch(`http://127.0.0.1:${PORT}/json/version`, {
@@ -152,7 +167,7 @@ try {
   reachable = res.ok;
 } catch {}
 if (reachable) ok(`CDP is answering on ${PORT}`);
-else skip(`CDP not on ${PORT} yet; start Figma from the shortcut and re-check`);
+else skip(`CDP not on ${PORT}; start Figma from "Figma (bridge)" and re-check`);
 
 if (CHECK) console.log("dry run: no changes written");
-else console.log("done: launch Figma from the shortcut, then `just connected`");
+else console.log('done: use "Figma (bridge)" while working with the bridge');

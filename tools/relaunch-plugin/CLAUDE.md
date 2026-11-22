@@ -57,21 +57,25 @@ finds the scoop layout too (`figma-use patch` only knows
    installed `app.asar` must have `removeSwitch("remote-debugging-port")`
    replaced with `removeSwitch("remote-debugXing-port")` (keep `app.asar.bak`
    beside it). On macOS use `figma-use patch` and re-sign the bundle.
-2. **Launch flag.** Figma must start with `--remote-debugging-port=9222`; the
-   script adds it to the launch shortcut's arguments. Without the port the
-   script cannot attach and the fallback is asking the user for `Ctrl+Alt+P`
-   (reconnects in about 10-15 s).
+2. **Launch flag.** Figma must start with `--remote-debugging-port=9222`. The
+   script puts it on a separate `Figma (bridge).lnk` and keeps the everyday
+   shortcut clean, so the port is only open when Figma is started through the
+   debug shortcut. Without the port the script cannot attach and the fallback is
+   asking the user for `Ctrl+Alt+P` (reconnects in about 10-15 s).
 
 This machine: scoop install, patched asar at
 `C:/Users/jerkl/scoop/apps/figma/current/resources/app.asar` (backup
-`app.asar.bak`), shortcut `...\Scoop Apps\Figma.lnk` with
-`--remote-debugging-port=9222`, Figma `scoop hold`-ed. A scoop update replaces
-the version folder and regenerates the shortcut, so both steps are lost: unhold,
-update, re-run `setup.mjs`, re-hold.
+`app.asar.bak`), launch via `...\Scoop Apps\Figma (bridge).lnk`, everyday
+`Figma.lnk` without arguments, Figma `scoop hold`-ed. A scoop update replaces
+the version folder and regenerates the everyday shortcut, so the patch is lost:
+unhold, update, re-run `setup.mjs`, re-hold.
 
 ## Caveats
 
-- The debug port gives any local process full control of the Figma page while
-  it is open.
+- The debug port is unauthenticated: any local process (and any local user) can
+  read open documents and run JS in the Figma page while it is open. Only launch
+  `Figma (bridge)` when the bridge is actually needed; the normal shortcut keeps
+  the port closed. A page in a browser cannot reach it: the endpoint rejects
+  foreign `Host` headers (DNS rebinding) and WebSocket origins.
 - `figma-use` is installed globally on this machine and works with the port,
   but nothing here depends on it.

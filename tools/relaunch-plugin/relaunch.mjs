@@ -75,7 +75,7 @@ try {
   targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
 } catch {
   console.error(
-    `cannot reach Figma on port ${PORT}; launch it with --remote-debugging-port=${PORT}`
+    `cannot reach Figma on port ${PORT}; close it and start "Figma (bridge)" (see setup.mjs)`
   );
   process.exit(2);
 }
