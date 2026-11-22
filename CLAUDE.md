@@ -28,3 +28,20 @@
 
 - Keep patches small and additive; `run_script` and the read result shapes are contracts that `workspace/run_script/*.js` depends on, so extend rather than rename.
 - Errors surfaced by `run_script` are rewritten to script-relative `line:col` (a 2-line AsyncFunction offset is subtracted); keep that working when touching the error path.
+
+## Security decisions (2026-11-22)
+
+The bridge is a local development surface, not a hardened multi-user service; keep it that way instead of adding auth.
+
+Yes:
+
+- Bind the leader to `127.0.0.1`; a non-loopback `FIGMA_BRIDGE_HOST` requires `FIGMA_BRIDGE_ALLOW_REMOTE=1` and logs a warning (README, "The MCP Server").
+- Keep `run_script` opt-in per client (`FIGMA_BRIDGE_ENABLE_RUN_SCRIPT=1`) and enabled only where it is actually used.
+- Keep the CDP debug flag off the everyday Figma shortcut; `tools/relaunch-plugin/setup.mjs` owns the patched `app.asar`, the separate `Figma (bridge)` shortcut, and re-running after an update.
+- Let the service live only as long as an MCP client runs; no daemon and no background listener.
+
+No:
+
+- No token or auth layer on `/rpc` or `/ws`: same-user code can read the token or patch the source, and another local user can write the install/config trees, so ACLs are the real boundary if that matters.
+- No default LAN exposure and no persisted CDP port on the normal shortcut.
+- No hardening aimed at unused sandbox accounts (the `CodexSandbox*` users on this machine were dead as of 2026-11-22); fix ACLs, not the bridge, if a sandbox must be a boundary.

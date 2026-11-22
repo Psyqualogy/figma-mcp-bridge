@@ -26,12 +26,14 @@ function resolvePort(): number {
 const PORT = resolvePort();
 
 // The leader endpoints have no authentication and serve the open Figma
-// documents, so by default only processes on this machine can reach them.
-// Set an all-interfaces address (0.0.0.0 or ::) only when the plugin runs on
-// another host, such as a VM or container setup. Followers reach the leader
-// through localhost, so any address that localhost does not resolve to (a
-// LAN IP, or another 127.x address) would leave them unable to find it.
+// documents, so only processes on this machine may reach them. An all-interfaces
+// address (0.0.0.0 or ::) is only for the plugin-on-another-host setup (VM,
+// container) and must be opted into explicitly: a stray FIGMA_BRIDGE_HOST must
+// not silently put the unauthenticated bridge on the LAN. Followers reach the
+// leader through localhost, so any address localhost does not resolve to (a LAN
+// IP, or another 127.x address) would leave them unable to find it.
 const ALLOWED_HOSTS = ["127.0.0.1", "::1", "0.0.0.0", "::"];
+const REMOTE_HOSTS = ["0.0.0.0", "::"];
 function resolveHost(): string {
   const raw = process.env.FIGMA_BRIDGE_HOST;
   if (raw === undefined) return "127.0.0.1";
@@ -41,6 +43,16 @@ function resolveHost(): string {
       `Invalid FIGMA_BRIDGE_HOST "${raw}" — expected one of ${ALLOWED_HOSTS.join(", ")}`
     );
     process.exit(1);
+  }
+  if (REMOTE_HOSTS.includes(host) && process.env.FIGMA_BRIDGE_ALLOW_REMOTE !== "1") {
+    console.error(
+      `FIGMA_BRIDGE_HOST="${host}" would expose the unauthenticated bridge to the network. ` +
+        "Set FIGMA_BRIDGE_ALLOW_REMOTE=1 only when the plugin runs on another trusted host."
+    );
+    process.exit(1);
+  }
+  if (REMOTE_HOSTS.includes(host)) {
+    console.error(`Remote bridge host ${host}: no authentication, trusted networks only`);
   }
   return host;
 }
