@@ -1,7 +1,8 @@
 # Build the local fork (branch feat/serialize-bindings): server/dist for the MCP, plugin/dist for Figma.
 # Figma imports plugin/manifest.json, which loads dist/code.js + dist/index.html.
 
-set shell := ["pwsh", "-nop", "-c"]
+[windows]
+set shell := ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
 
 # rebuild server and plugin on the current branch
 default: build
@@ -9,14 +10,14 @@ default: build
 # rebuild both; then /mcp reconnect for server changes (the plugin restarts itself)
 build: build-server build-plugin
 
-[working-directory: 'server']
+[working-directory('server')]
 build-server:
     bun install --frozen-lockfile
     bun run build
 
 # The UI build empties dist/ (emptyOutDir) before code.js is rewritten; Figma's hot reload
 # fires in that gap, fails with ENOENT on dist/code.js and leaves the plugin dead. Restart it.
-[working-directory: 'plugin']
+[working-directory('plugin')]
 build-plugin: && relaunch
     bun install --frozen-lockfile
     bun run build
@@ -27,7 +28,7 @@ check: && relaunch
 
 # Figma Plugin API docs via ctx7, e.g. just docs "setCurrentPageAsync dynamic-page"
 docs query:
-    ctx7 docs /websites/developers_figma_plugins "{{query}}"
+    ctx7 docs /websites/developers_figma_plugins "{{ query }}"
 
 # restart the bridge plugin in Figma: close it if running, then launch (docs: tools/relaunch-plugin/CLAUDE.md)
 relaunch:
