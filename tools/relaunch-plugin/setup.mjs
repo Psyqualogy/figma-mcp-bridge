@@ -3,10 +3,19 @@
 // "Figma (bridge)" shortcut, never on the everyday one (the open port is
 // unauthenticated local control of the Figma session).
 // Safe to re-run; after a Figma update run it again (install dir changed, patch lost).
+// Handles scoop (resources beside Figma.exe) and Squirrel layouts, i.e. winget or
+// the official setup (%LOCALAPPDATA%\Figma\app-<version>, newest dir wins).
 // Usage: node setup.mjs [--check] [--port 9222] [--figma <Figma.exe>]
 // Requires Node 22+. Windows only (shortcut editing uses WScript.Shell).
 
-import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -34,7 +43,8 @@ if (process.platform !== "win32") {
 }
 
 // 1. Locate the install. FIGMA_BIN wins; then the official per-user location;
-// then scoop's current junction. Resources sit beside Figma.exe in both layouts.
+// then scoop's current junction. Scoop keeps resources beside Figma.exe; a Squirrel
+// install (winget, the official setup) keeps one app-<version> dir per release.
 const candidates = [
   process.env.FIGMA_BIN,
   path.join(process.env.LOCALAPPDATA ?? "", "Figma", "Figma.exe"),
@@ -57,6 +67,29 @@ try {
 }
 ok(`install ${installDir}`);
 
+// The root Figma.exe of a Squirrel install only launches the newest app-<version>;
+// patch the asar that is actually loaded. Highest version wins, so a self-update
+// (new app dir) is handled by re-running this script.
+const asarIn = (dir) => path.join(dir, "resources", "app.asar");
+const newestAppDir = () => {
+  const name = readdirSync(installDir)
+    .filter((n) => /^app-\d+\.\d+\.\d+$/.test(n) && existsSync(asarIn(path.join(installDir, n))))
+    .sort((a, b) => {
+      const x = a.slice(4).split(".").map(Number);
+      const y = b.slice(4).split(".").map(Number);
+      for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+      return 0;
+    })
+    .at(-1);
+  return name ? path.join(installDir, name) : undefined;
+};
+const appDir = existsSync(asarIn(installDir)) ? installDir : newestAppDir();
+if (!appDir) {
+  fail(`missing ${asarIn(installDir)} and no app-* directory under ${installDir}`);
+  process.exit(1);
+}
+if (appDir !== installDir) ok(`app ${path.basename(appDir)}`);
+
 // 2. A scoop install that is not held loses this patch on the next update.
 const manifest = path.join(installDir, "scoop-install.json");
 if (existsSync(manifest)) {
@@ -68,7 +101,7 @@ if (existsSync(manifest)) {
 }
 
 // 3. Patch app.asar. Same-length swap, done on the buffer, so no repacking.
-const asar = path.join(installDir, "resources", "app.asar");
+const asar = asarIn(appDir);
 const backup = `${asar}.bak`;
 if (!existsSync(asar)) {
   fail(`missing ${asar}`);

@@ -67,9 +67,10 @@ instead of sending `Ctrl+Alt+P`.
 
 Run `node tools/relaunch-plugin/setup.mjs --check` first, then without
 `--check`. It is idempotent and re-run after every Figma update; `--port` and
-`--figma` override the port and the executable. It does both steps below and
-finds the scoop layout too (`figma-use patch` only knows
-`%LOCALAPPDATA%\Figma`).
+`--figma` override the port and the executable. It finds both layouts: scoop
+(resources beside `Figma.exe`) and Squirrel, i.e. winget or the official setup
+(`%LOCALAPPDATA%\Figma\app-<version>`, where it patches the newest version
+dir; `figma-use patch` only knows `%LOCALAPPDATA%\Figma`).
 
 1. **Patched app.** Figma 126+ strips `--remote-debugging-port` from argv. The
    installed `app.asar` must have `removeSwitch("remote-debugging-port")`
@@ -81,12 +82,18 @@ finds the scoop layout too (`figma-use patch` only knows
    debug shortcut. Without the port the script cannot attach and the fallback is
    asking the user for `Ctrl+Alt+P` (reconnects in about 10-15 s).
 
-This machine: scoop install, patched asar at
-`C:/Users/jerkl/scoop/apps/figma/current/resources/app.asar` (backup
-`app.asar.bak`), launch via `...\Scoop Apps\Figma (bridge).lnk`, everyday
-`Figma.lnk` without arguments, Figma `scoop hold`-ed. A scoop update replaces
-the version folder and regenerates the everyday shortcut, so the patch is lost:
-unhold, update, re-run `setup.mjs`, re-hold.
+Install (Windows): `winget install --id Figma.Figma -e --version <version>`
+pins the starting version for the whole team; scoop (`scoop install figma` +
+`scoop hold figma`) is the alternative on a dev machine. Either way Figma
+updates itself, so the pin only decides where the team starts: after an update
+the new `app-<version>` dir has an unpatched asar, so re-run `setup.mjs`.
+
+This machine: winget install 126.12.8, patched asar at
+`%LOCALAPPDATA%\Figma\app-126.12.8\resources\app.asar` (backup `app.asar.bak`),
+launch via `...\Programs\Figma (bridge).lnk`, everyday `Figma.lnk` without
+arguments. A scoop update replaces the version folder and regenerates the
+everyday shortcut, so the patch is lost there too: unhold, update, re-run
+`setup.mjs`, re-hold.
 
 ## Caveats
 
