@@ -81,7 +81,7 @@ try {
 }
 const page = targets.find((t) => t.type === "page" && t.url.includes("figma.com/design"));
 if (!page) {
-  console.error("no design page open in Figma");
+  console.error("no design page open in Figma; open a design file and retry");
   process.exit(3);
 }
 
@@ -136,22 +136,47 @@ const typeName = `(async () => {
   return true;
 })()`;
 const clickPlugin = `(() => {
-  const span = [...document.querySelectorAll('span')].find(e => e.textContent.trim() === ${JSON.stringify(PLUGIN)});
+  const span = [...document.querySelectorAll('span')].find(e => e.getClientRects().length && e.textContent.trim() === ${JSON.stringify(PLUGIN)});
   if (!span) return false;
   (span.closest('[data-testid*=plugins-menu-item]') || span.parentElement).click();
   return true;
 })()`;
 
-// Close any open menu/dialog left by a previous attempt (Escape is a page-level key, so CDP reaches it).
-const escape = async () => {
+// Poll a page predicate instead of sleeping a guessed amount: menu transitions and
+// async rendering take different times per machine and per Figma build.
+const waitFor = async (expression, timeout = 2000, interval = 100) => {
+  const deadline = Date.now() + timeout;
+  do {
+    if (await evaluate(expression)) return true;
+    await sleep(interval);
+  } while (Date.now() < deadline);
+  return false;
+};
+
+const key = async (name, code, vk) => {
   for (const type of ["keyDown", "keyUp"])
     await send("Input.dispatchKeyEvent", {
       type,
-      key: "Escape",
-      code: "Escape",
-      windowsVirtualKeyCode: 27,
+      key: name,
+      code,
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk,
+      text: type === "keyDown" ? (name === "Enter" ? "\r" : undefined) : undefined,
     });
 };
+
+// Close any open menu/dialog left by a previous attempt (Escape is a page-level key, so CDP reaches it).
+const escape = () => key("Escape", "Escape", 27);
+const enter = () => key("Enter", "Enter", 13);
+
+// The search input only exists while Quick Actions is open, so it doubles as a
+// "did the plugin actually run" signal.
+const menuClosed = `!document.querySelector('[data-testid=quick-actions-search-input]')`;
+const actionsEntry = `[...document.querySelectorAll('[role=menuitem]')]
+  .filter(e => e.getClientRects().length)
+  .some(e => e.textContent.trim().startsWith('Actions'))`;
+const pluginRow = `[...document.querySelectorAll('span')]
+  .some(e => e.getClientRects().length && e.textContent.trim() === ${JSON.stringify(PLUGIN)})`;
 
 // The menu only opens on a visible, focused tab: bring it to front, then try up to 3 times.
 let launched = false,
@@ -159,9 +184,12 @@ let launched = false,
 for (let attempt = 1; attempt <= 3 && !launched; attempt++) {
   await send("Page.bringToFront", {});
   await escape();
-  await sleep(300);
+  await waitFor(menuClosed, 800);
   await evaluate(openQuickActions);
-  await sleep(700);
+  if (!(await waitFor(actionsEntry, 2000))) {
+    lastError = "quick actions entry not found";
+    continue;
+  }
   if (!(await evaluate(clickActions))) {
     lastError = "quick actions entry not found";
     continue;
@@ -170,12 +198,23 @@ for (let attempt = 1; attempt <= 3 && !launched; attempt++) {
     lastError = "quick actions search input did not open";
     continue;
   }
-  await sleep(1200);
-  if (!(await evaluate(clickPlugin))) {
+  if (!(await waitFor(pluginRow, 3000))) {
     lastError = `plugin "${PLUGIN}" not found in quick actions results`;
     continue;
   }
-  launched = true;
+  await evaluate(clickPlugin);
+  if (await waitFor(menuClosed, 1200)) {
+    launched = true;
+    continue;
+  }
+  // Figma 126.9.x: a DOM .click() on the result only highlights it and the menu stays
+  // open (seen on 126.9.16). Enter runs the highlighted result.
+  await enter();
+  if (await waitFor(menuClosed, 2000)) {
+    launched = true;
+    continue;
+  }
+  lastError = "quick actions did not run the plugin";
 }
 if (!launched) {
   console.error(lastError + " (after 3 attempts)");

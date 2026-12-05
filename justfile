@@ -34,6 +34,10 @@ docs query:
 relaunch:
     node tools/relaunch-plugin/relaunch.mjs
 
+# open Figma with the CDP port when it is closed, then restart the plugin
+open:
+    node tools/relaunch-plugin/open.mjs
+
 # list the files whose plugin is attached to the bridge leader; exit 1 if none or no leader
 [script("pwsh", "-nop")]
 connected:
