@@ -63,6 +63,27 @@ To work across multiple files, just open the plugin in each Figma file. The brid
 
 If you want to know more about how it works, read the [How it works](#how-it-works) section.
 
+## Restarting the plugin (Windows, optional)
+
+Figma has no launch API. `tools/relaunch-plugin/` closes and reopens the plugin
+through the Chrome DevTools Protocol, so a session recovers from "No plugin
+connected" without pressing anything.
+
+1. `node tools/relaunch-plugin/setup.mjs` patches the installed `app.asar` and
+   adds a separate `Figma (bridge)` shortcut (`--check` reports without
+   writing). Re-run it after every Figma update; a new version folder ships an
+   unpatched asar. Scoop and Squirrel (winget / official installer) layouts
+   both resolve.
+2. Start Figma from `Figma (bridge)`, then `just relaunch` (or `just open`
+   when Figma is closed). `just connected` lists the files attached to the
+   bridge.
+3. Another installed plugin: `node tools/relaunch-plugin/relaunch.mjs --name
+   "<plugin name>"`.
+
+The everyday shortcut stays unpatched, so the debug port is only open while you
+work with the bridge. Why the patch is needed, and its caveats:
+`tools/relaunch-plugin/CLAUDE.md`.
+
 ## Available Tools
 
 | Tool                           | Description                                                                                              |
